@@ -6,6 +6,8 @@ A Go Streamable HTTP server for the [App Store Connect API](https://developer.ap
 
 Use one deployment per trust boundary and one Apple webhook secret per app. Create a team API key in App Store Connect under Users and Access → Integrations. Choose the least privileged role for the tools you need. Mount the downloaded .p8 read-only and supply configuration through deployment secrets.
 
+Copy [.env.example](.env.example) to .env for local use. Fill in the required settings, then load the file with `docker run --env-file .env` and mount the key separately. The Go binary reads the process environment directly. Use independent random values for each secret.
+
 | Setting | Value |
 | --- | --- |
 | ASC_KEY_FILE, ASC_KEY_ID, ASC_ISSUER_ID | Mounted key filename, key ID and team issuer ID for five-minute ES256 tokens |

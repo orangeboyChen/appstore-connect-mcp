@@ -8,7 +8,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -51,6 +53,28 @@ var _ = Describe("Callback protection", func() {
 		_, err := h.client.Transport.(*http.Transport).DialContext(ctx, "tcp", "")
 		Expect(err).To(HaveOccurred())
 		Expect(h.client.CheckRedirect(nil, nil)).To(Equal(http.ErrUseLastResponse))
+	})
+	It("falls back between permitted answers without dialing forbidden networks", func() {
+		ips := []netip.Addr{}
+		for _, addr := range []string{"::1", "198.18.0.1", "::ffff:127.0.0.1", "10.0.0.1", "1.1.1.1", "198.19.0.2", "8.8.8.8"} {
+			ips = append(ips, netip.MustParseAddr(addr))
+		}
+		var calls []string
+		dial := func(_ context.Context, _, addr string) (net.Conn, error) {
+			calls = append(calls, addr)
+			if addr == "8.8.8.8:443" {
+				return new(net.TCPConn), nil
+			}
+			return nil, errors.New("unreachable")
+		}
+		ctx := context.Background()
+		_, err := dialAllowed(ctx, ips, nil, dial)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(calls).To(Equal([]string{"1.1.1.1:443", "8.8.8.8:443"}))
+		calls = nil
+		_, err = dialAllowed(ctx, ips[:6], []netip.Prefix{netip.MustParsePrefix("198.18.0.0/24")}, dial)
+		Expect(err).To(HaveOccurred())
+		Expect(calls).To(Equal([]string{"198.18.0.1:443", "1.1.1.1:443"}))
 	})
 	It("signs raw bytes and verifies challenges", func() {
 		h, _ := NewHook("receiver.example", "", false)
@@ -107,6 +131,11 @@ var _ = Describe("Signed pipeline", Serial, func() {
 		ttl := int64(3600000)
 		p.TTL = &ttl
 		Expect(change(false)).To(BeNil())
+		_, wrong := Open(dsn, []byte(strings.Repeat("x", 32)), hook)
+		Expect(wrong).To(MatchError(ContainSubstring("STORAGE_KEY")))
+		reopened, err := Open(dsn, make([]byte, 32), hook)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(reopened.Ping(ctx)).To(Succeed())
 		Expect(change(false)).To(BeNil())
 		p.Delivery.Secret = "whsec_" + base64.StdEncoding.EncodeToString([]byte(strings.Repeat("a", 32)))
 		Expect(change(false)).To(BeNil())
@@ -128,6 +157,20 @@ var _ = Describe("Signed pipeline", Serial, func() {
 		body := `{"data":{"type":"buildUploadStateUpdated","version":1,"id":"example","attributes":{"newState":"COMPLETE"},"relationships":{"instance":{"data":{"type":"buildUploads","id":"fixture"}}}}}`
 		body = strings.Replace(body, "example", rand.Text(), 1)
 		Expect(post(body, false)).To(Equal(401))
+		mac := hmac.New(sha256.New, key)
+		_, _ = io.WriteString(mac, body)
+		signature := "hmacsha256=" + hex.EncodeToString(mac.Sum(nil))
+		for _, duplicate := range []bool{false, true} {
+			req := httptest.NewRequest("POST", "/apple", strings.NewReader(body+" "))
+			req.Header.Add("X-Apple-Signature", signature)
+			if duplicate {
+				req.Body = io.NopCloser(strings.NewReader(body))
+				req.Header.Add("X-Apple-Signature", signature)
+			}
+			rec := httptest.NewRecorder()
+			s.Ingest(key)(rec, req)
+			Expect(rec.Code).To(Equal(401))
+		}
 		Expect(post(strings.Repeat("x", 300000), false)).To(Equal(413))
 		Expect(post("{", true)).To(Equal(400))
 		Expect(post("{}", true)).To(Equal(204))

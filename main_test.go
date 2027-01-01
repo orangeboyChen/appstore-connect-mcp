@@ -45,7 +45,19 @@ func TestEntry(t *testing.T) {
 	invalid()
 	env["CALLBACK_HOST"] = "receiver.example"
 	env["STORAGE_KEY"] = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	env["STORAGE_KEY"] += "!"
+	invalid()
+	env["STORAGE_KEY"] = strings.TrimSuffix(env["STORAGE_KEY"], "!")
+	defaults, e := configure(get)
+	g.Expect(e).NotTo(HaveOccurred())
+	g.Expect(defaults.ListenAddr).To(Equal(":8080"))
+	env["LISTEN_ADDR"] = ":9090"
+	env["EVENTS_PROFILE"] = "chatgpt"
+	env["MCP_EVENTS_ALLOWED_CIDRS"] = "0.0.0.0/0"
+	invalid()
+	delete(env, "MCP_EVENTS_ALLOWED_CIDRS")
 	s, e := configure(get)
+	g.Expect(s.Events.Chat).To(BeTrue())
 	g.Expect(e).NotTo(HaveOccurred())
 	s.Apple.HTTP.Transport = fake(func(r *http.Request) (*http.Response, error) {
 		g.Expect(r.Method).To(Equal("GET"))
@@ -55,6 +67,25 @@ func TestEntry(t *testing.T) {
 	defer cancel()
 	done := errors.New("done")
 	err := run(ctx, s, func(srv *http.Server) error {
+		g.Expect(srv.Addr).To(Equal(":9090"))
+		for _, path := range []string{"/healthz", "/livez", "/readyz"} {
+			for _, stopped := range []bool{true, false} {
+				req := httptest.NewRequest("GET", path, nil)
+				if stopped {
+					c, stop := context.WithCancel(req.Context())
+					stop()
+					req = req.WithContext(c)
+				}
+				w := httptest.NewRecorder()
+				srv.Handler.ServeHTTP(w, req)
+				want := 200
+				if stopped && path != "/livez" {
+					want = 503
+				}
+				g.Expect(w.Code).To(Equal(want))
+				g.Expect(w.Body.Len()).To(BeZero())
+			}
+		}
 		ts := httptest.NewServer(srv.Handler)
 		defer ts.Close()
 		send := func(method, token, origin, content, body string, status int) string {
@@ -89,7 +120,11 @@ func TestEntry(t *testing.T) {
 		for _, m := range []string{"ping", "server/discover", "initialize", "tools/list", "events/list"} {
 			g.Expect(call(m, "{}")).To(ContainSubstring(`"result"`))
 		}
+		g.Expect(call("ping", "{}")).NotTo(ContainSubstring("resultType"))
+		g.Expect(call("events/list", "{}")).To(ContainSubstring("buildUploadStateUpdated"))
 		g.Expect(call("initialize", `{"protocolVersion":"2026-07-28"}`)).To(ContainSubstring("complete"))
+		g.Expect(call("ping", `{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}`)).To(ContainSubstring(`"resultType":"complete"`))
+		g.Expect(call("events/subscribe", `{"name":"buildUploadStateUpdated","delivery":{"mode":"webhook","url":"https://receiver.example/test"},"cursor":"unsupported"}`)).To(ContainSubstring("-32026"))
 		g.Expect(call("unknown", "{}")).To(ContainSubstring("-32601"))
 		g.Expect(call("tools/list", "{}")).NotTo(ContainSubstring("submit_review"))
 		g.Expect(send("POST", s.Writer, "", mime, `{"id":1,"jsonrpc":"2.0","method":"tools/list"}`, 200)).To(ContainSubstring("submit_review"))

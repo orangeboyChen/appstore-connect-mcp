@@ -17,11 +17,15 @@ import (
 func configure(get func(string) string) (server.Server, error) {
 	var s server.Server
 	bad := errors.New("invalid configuration")
+	s.ListenAddr = get("LISTEN_ADDR")
+	if s.ListenAddr == "" {
+		s.ListenAddr = ":8080"
+	}
 	s.Reader = get("MCP_KEY")
 	s.Writer = get("MCP_WRITE_KEY")
 	s.Origin = get("MCP_ORIGIN")
 	s.Webhook = []byte(get("APPLE_WEBHOOK_SECRET"))
-	profile := get("EVENT_PROFILE")
+	profile := get("EVENTS_PROFILE")
 	dsn := get("DATABASE_URL")
 	if len(s.Reader) < 32 || s.Writer != "" && (s.Reader == s.Writer || len(s.Writer) < 32) || len(s.Webhook) < 16 || dsn == "" || profile != "" && profile != "beta" && profile != "chatgpt" {
 		return s, bad
@@ -34,17 +38,20 @@ func configure(get func(string) string) (server.Server, error) {
 	if e != nil {
 		return s, bad
 	}
-	hook, e := events.NewHook(get("CALLBACK_HOST"), get("FAKE_IP_CIDRS"), profile == "chatgpt")
+	hook, e := events.NewHook(get("CALLBACK_HOST"), get("MCP_EVENTS_ALLOWED_CIDRS"), profile == "chatgpt")
 	if e != nil {
 		return s, bad
 	}
-	key, _ := base64.StdEncoding.DecodeString(get("STORAGE_KEY"))
+	key, err := base64.StdEncoding.Strict().DecodeString(get("STORAGE_KEY"))
+	if err != nil {
+		return s, bad
+	}
 	s.Events, e = events.Open(dsn, key, hook)
 	return s, e
 }
 func run(ctx context.Context, s server.Server, listen func(*http.Server) error) error {
 	go s.Events.Run(ctx)
-	return listen(&http.Server{Addr: ":8080", Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 35 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384})
+	return listen(&http.Server{Addr: s.ListenAddr, Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 35 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384})
 }
 func main() {
 	s, e := configure(os.Getenv)

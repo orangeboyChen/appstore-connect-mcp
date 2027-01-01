@@ -37,8 +37,8 @@ var _ = Describe("REST operations", func() {
 		Expect(e).NotTo(HaveOccurred())
 	})
 	It("builds each request and signs with the configured team key", func(ctx SpecContext) {
-		Expect(List(false)).To(HaveLen(20))
-		Expect(List(true)).To(HaveLen(29))
+		Expect(List(false)).To(HaveLen(22))
+		Expect(List(true)).To(HaveLen(31))
 		for _, op := range catalog {
 			args := Object{}
 			for _, key := range op.keys() {
@@ -53,7 +53,15 @@ var _ = Describe("REST operations", func() {
 			c.HTTP.Transport = transport(func(r *http.Request) (*http.Response, error) {
 				count++
 				Expect(r.URL.Host).To(Equal("api.appstoreconnect.apple.com"))
-				Expect(r.URL.RequestURI()).To(Equal("/" + param.ReplaceAllString(op.path, "fixture")))
+				expected := "/" + param.ReplaceAllString(op.path, "fixture")
+				if op.collection() {
+					sep := "?"
+					if strings.Contains(expected, "?") {
+						sep = "&"
+					}
+					expected += sep + "limit=25"
+				}
+				Expect(r.URL.RequestURI()).To(Equal(expected))
 				parts := strings.Split(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ".")
 				Expect(parts).To(HaveLen(3))
 				hash := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
@@ -72,6 +80,49 @@ var _ = Describe("REST operations", func() {
 			Expect(failed).To(BeFalse(), op.name)
 			Expect(v).To(MatchJSON(`{"data":[]}`))
 			Expect(count).To(Equal(1))
+		}
+	})
+	It("reconstructs paged requests on the original path and preserves filters", func(ctx SpecContext) {
+		calls := 0
+		c.HTTP.Transport = transport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			Expect(r.URL.Host).To(Equal("api.appstoreconnect.apple.com"))
+			Expect(r.URL.Path).To(Equal("/v1/builds"))
+			q := r.URL.Query()
+			Expect(q.Get("filter[app]")).To(Equal("fixture"))
+			Expect(q.Get("sort")).To(Equal("-uploadedDate"))
+			Expect(q.Get("limit")).To(Equal("10"))
+			if calls == 2 {
+				Expect(q.Get("cursor")).To(Equal("one+two=&x"))
+			}
+			raw := `{"data":[],"links":{"next":"https://api.appstoreconnect.apple.com/v1/builds?cursor=one%2Btwo%3D%26x&filter[app]=other"}}`
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(raw))}, nil
+		})
+		args := Object{"app": "fixture", "limit": float64(10)}
+		result, failed := c.Call(ctx, false, "list_builds", args)
+		Expect(failed).To(BeFalse())
+		var page Object
+		Expect(json.Unmarshal([]byte(result), &page)).To(Succeed())
+		Expect(page["nextCursor"]).To(Equal("one+two=&x"))
+		_, failed = c.Call(ctx, false, "list_builds", Object{"app": "fixture", "limit": float64(10), "cursor": page["nextCursor"]})
+		Expect(failed).To(BeFalse())
+		for _, next := range []string{"https://other.example/v1/builds", "https://api.appstoreconnect.apple.com/v1/apps", "https://user@api.appstoreconnect.apple.com/v1/builds", "http://api.appstoreconnect.apple.com/v1/builds"} {
+			b, _ := json.Marshal(Object{"links": Object{"next": next + "?cursor=abc"}})
+			Expect(pageResult(b, "v1/builds")).NotTo(ContainSubstring("nextCursor"))
+		}
+		for _, invalid := range []Object{{"limit": 0.0}, {"limit": 101.0}, {"limit": 1.1}, {"cursor": "https://other.example"}, {"cursor": false}} {
+			Expect(first(c.Call(ctx, false, "list_apps", invalid))).To(Equal("Invalid page"))
+		}
+		Expect(calls).To(Equal(2))
+	})
+	It("limits diagnostics to HTTP status, code and safe phrases", func() {
+		for _, raw := range []string{`{"errors":[{"code":"STATE_ERROR.INVALID","detail":"Bearer sample-private-data is not ready for review"}]}`, strings.Repeat("private", 20000)} {
+			v := apiFailure(&http.Response{StatusCode: 409, Body: io.NopCloser(strings.NewReader(raw))})
+			Expect(v).To(ContainSubstring("409"))
+			Expect(v).NotTo(ContainSubstring("private"))
+			if len(raw) < 200 {
+				Expect(v).To(ContainSubstring("STATE_ERROR.INVALID (not ready for review)"))
+			}
 		}
 	})
 	It("rejects arbitrary routes and surfaces ambiguous outcomes without retries", func(ctx SpecContext) {

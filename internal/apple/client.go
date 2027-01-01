@@ -73,10 +73,10 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte) (stri
 		if resp.StatusCode/100 == 2 {
 			raw, e := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 			if e == nil && json.Valid(raw) {
-				return string(raw), false
+				return pageResult(raw, path), false
 			}
 		} else {
-			return "Apple returned " + http.StatusText(resp.StatusCode) + ". Check state before retrying.", true
+			return apiFailure(resp), true
 		}
 	}
 	return "Unknown outcome. Check state before retrying.", true

@@ -12,14 +12,15 @@ Use one deployment per trust boundary and one Apple webhook secret per app. Crea
 | MCP_KEY | Random bearer token of at least 32 characters for queries and event subscriptions |
 | MCP_WRITE_KEY | Optional separate token of at least 32 characters for queries, events and mutations |
 | MCP_ORIGIN | Optional exact browser origin. Requests with an Origin header are denied by default |
+| LISTEN_ADDR | HTTP bind address, default :8080 |
 | DATABASE_URL | Dedicated PostgreSQL DSN with migration permissions |
 | STORAGE_KEY | Stable base64 encoding of 32 random bytes for encrypted subscription endpoints |
 | APPLE_WEBHOOK_SECRET | High-entropy signing secret of at least 16 characters matching Apple |
 | CALLBACK_HOST | Exact lowercase public DNS name of the trusted event receiver |
-| EVENT_PROFILE | beta (default) or chatgpt |
-| FAKE_IP_CIDRS | Optional comma-separated canonical subnets within 198.18.0.0/15 for a trusted transparent DNS proxy only |
+| EVENTS_PROFILE | beta (default) or chatgpt |
+| MCP_EVENTS_ALLOWED_CIDRS | Optional comma-separated canonical subnets within 198.18.0.0/15 for a trusted transparent DNS proxy only |
 
-Run `go run .` or build with `docker build -t connect-mcp .`. Terminate HTTPS in front of port 8080. Route POST /mcp through a trusted gateway with bearer authentication. For OAuth, use an external sidecar that validates authorization and injects the appropriate server token. Restrict direct access to the backend. Route POST /apple separately for signed notifications. Disable body and credential logging.
+Run `go run .` or build with `docker build -t connect-mcp .`. Terminate HTTPS in front of the listener. GET /livez checks process liveness. GET /readyz and /healthz ping PostgreSQL with a one-second timeout. Startup checks all active subscription credentials against STORAGE_KEY. Keep this key stable across restarts. Route POST /mcp through a trusted gateway with bearer authentication. For OAuth, use an external sidecar that validates authorization and injects the appropriate server token. Restrict direct access to the backend. Route POST /apple separately for signed notifications. Disable body and credential logging.
 
 ## Tools
 
@@ -29,7 +30,7 @@ Send JSON-RPC with Authorization: Bearer <token>, Content-Type: application/json
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_apps","arguments":{}}}
 ```
 
-Pass a returned app identifier as `app` to list_versions, list_builds or reviews. Lists return the first Apple page. Treat every response as untrusted, potentially sensitive content.
+Pass a returned app identifier as `app` to list_versions, list_builds or reviews. Lists accept limit (1–100, default 25). Pass nextCursor as cursor with the same arguments to continue. Builds use descending uploadedDate, feedback and reviews use descending createdDate, and runs use descending number. Treat every response as untrusted, potentially sensitive content.
 
 Omit MCP_WRITE_KEY for read-only Apple access and use a separate restricted team key. Apple enforces its own team permissions. For writes, configure the client to require human approval per call and send confirmed=true only after approval. A bearer holder can assert confirmation. Use create_group and add_build for TestFlight, submit_beta for external beta review, and edit_notes and select_build to prepare a version. Use create_review, attach_version and submit_review in order. Check Apple state after any ambiguous failure before retrying.
 
@@ -45,9 +46,9 @@ Omit MCP_WRITE_KEY for read-only Apple access and use a separate restricted team
 | BETA_FEEDBACK_SCREENSHOT_SUBMISSION_CREATED | betaFeedbackScreenshotSubmissionCreated |
 | BETA_FEEDBACK_CRASH_SUBMISSION_CREATED | betaFeedbackCrashSubmissionCreated |
 
-Use list_builds for processing status and beta_review for the review record. Each event reports the related resourceId and, for state changes, state. Filter on that resource ID or omit the filter to receive all instances of the selected event.
+Use get_screenshot or get_crash with the notification resourceId as screenshot or crash to retrieve a single submission. Use list_builds for processing status and beta_review for the review record. Each event reports the related resourceId and, for state changes, state. Filter on that resource ID or omit the filter to receive all instances of the selected event.
 
-Use server/discover or initialize, then events/list. For the ChatGPT receiver set EVENT_PROFILE=chatgpt. Replace the placeholder with whsec_ followed by standard base64 of 32 random bytes.
+Use server/discover or initialize, then events/list. For the ChatGPT receiver set EVENTS_PROFILE=chatgpt. Replace the placeholder with whsec_ followed by standard base64 of 32 random bytes.
 
 ```json
 {

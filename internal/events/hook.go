@@ -49,14 +49,30 @@ func NewHook(host, cidrs string, chat bool) (*Hook, error) {
 		if e != nil {
 			return nil, e
 		}
-		for _, ip := range ips {
-			if permitted(ip.Unmap(), extra) {
-				return new(net.Dialer).DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), "443"))
-			}
-		}
-		return nil, invalid
+		return dialAllowed(ctx, ips, extra, new(net.Dialer).DialContext)
 	}}
 	return &Hook{host, chat, &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+// Pin each TCP attempt to a validated address while preserving the hostname for TLS.
+func dialAllowed(ctx context.Context, ips []netip.Addr, extra []netip.Prefix, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	last := errors.New("no permitted callback address")
+	for _, ip := range ips {
+		if !permitted(ip.Unmap(), extra) {
+			continue
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
+		conn, err := dial(attempt, "tcp", net.JoinHostPort(ip.String(), "443"))
+		cancel()
+		if err == nil {
+			return conn, nil
+		}
+		last = err
+	}
+	return nil, last
 }
 
 func permitted(ip netip.Addr, extra []netip.Prefix) bool {

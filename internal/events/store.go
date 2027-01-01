@@ -64,7 +64,35 @@ func Open(dsn string, key []byte, h *Hook) (*Store, error) {
 	if e != nil {
 		return nil, e
 	}
-	return &Store{db, box, h, h.Chat}, db.AutoMigrate(&Subscription{}, &Receipt{}, &Delivery{})
+	store := &Store{db, box, h, h.Chat}
+	err := db.AutoMigrate(&Subscription{}, &Receipt{}, &Delivery{})
+	if err == nil {
+		var batch []Subscription
+		err = db.Select("id", "credentials").Where(clause.Gt{Column: "expires", Value: time.Now()}).FindInBatches(&batch, 100, func(_ *gorm.DB, _ int) error {
+			for i := range batch {
+				if store.decrypt(&batch[i]) != nil {
+					return errors.New("cannot decrypt active subscriptions with STORAGE_KEY")
+				}
+			}
+			return nil
+		}).Error
+	}
+	if err != nil {
+		pool, _ := db.DB()
+		_ = pool.Close()
+		return nil, err
+	}
+	return store, nil
+}
+
+func (s *Store) Ping(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	pool, err := s.db.DB()
+	if err != nil {
+		return err
+	}
+	return pool.PingContext(ctx)
 }
 
 type Options struct {

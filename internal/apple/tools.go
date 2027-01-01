@@ -16,22 +16,24 @@ var queries = []operation{
 	{"list_apps", "v1/apps", "", "List accessible apps"},
 	{"get_app", "v1/apps/:app", "", "Read app details"},
 	{"list_versions", "v1/apps/:app/appStoreVersions", "", "Check platform versions and review states"},
-	{"list_builds", "v1/builds?filter[app]=:app&include=buildBetaDetail", "", "Check processing and TestFlight states"},
+	{"list_builds", "v1/builds?filter[app]=:app&include=buildBetaDetail&sort=-uploadedDate", "", "Check processing and TestFlight states"},
 	{"get_build", "v1/builds/:build", "", "Inspect a build"},
 	{"beta_review", "v1/builds/:build/betaAppReviewSubmission", "", "Read beta review status"},
 	{"beta_groups", "v1/apps/:app/betaGroups", "", "List TestFlight groups"},
 	{"group_builds", "v1/betaGroups/:group/builds", "", "List group builds"},
-	{"screenshots", "v1/apps/:app/betaFeedbackScreenshotSubmissions", "", "Read screenshot feedback"},
-	{"crashes", "v1/apps/:app/betaFeedbackCrashSubmissions", "", "Read crash feedback"},
-	{"reviews", "v1/apps/:app/customerReviews", "", "Read customer reviews"},
+	{"screenshots", "v1/apps/:app/betaFeedbackScreenshotSubmissions?sort=-createdDate", "", "Read screenshot feedback"},
+	{"crashes", "v1/apps/:app/betaFeedbackCrashSubmissions?sort=-createdDate", "", "Read crash feedback"},
+	{"reviews", "v1/apps/:app/customerReviews?sort=-createdDate", "", "Read customer reviews"},
 	{"workflows", "v1/ciProducts/:product/workflows", "", "List Xcode Cloud workflows"},
-	{"runs", "v1/ciWorkflows/:workflow/buildRuns", "", "Inspect Xcode Cloud runs"},
+	{"runs", "v1/ciWorkflows/:workflow/buildRuns?sort=-number", "", "Inspect Xcode Cloud runs"},
 	{"products", "v1/ciProducts", "", "List Xcode Cloud products"},
 	{"localizations", "v1/appStoreVersions/:version/appStoreVersionLocalizations", "", "Read localized metadata"},
 	{"submissions", "v1/apps/:app/reviewSubmissions", "", "List review submissions"},
 	{"get_version", "v1/appStoreVersions/:version", "", "Inspect a version and its review state"},
 	{"get_upload", "v1/buildUploads/:upload", "", "Inspect an upload"},
 	{"get_beta_detail", "v1/buildBetaDetails/:detail", "", "Inspect internal and external TestFlight states"},
+	{"get_screenshot", "v1/betaFeedbackScreenshotSubmissions/:screenshot", "", "Inspect one screenshot submission by resource ID"},
+	{"get_crash", "v1/betaFeedbackCrashSubmissions/:crash", "", "Inspect one crash submission by resource ID"},
 	{"crash_log", "v1/betaFeedbackCrashSubmissions/:crash/crashLog", "", "Read a feedback crash log"},
 }
 var mutations = []operation{
@@ -52,6 +54,14 @@ var param = regexp.MustCompile(":[a-zA-Z]+")
 func (op operation) keys() []string {
 	return append(strings.Fields(strings.ReplaceAll(strings.Join(param.FindAllString(op.path, -1), " "), ":", "")), strings.Fields(op.fields)...)
 }
+func (op operation) collection() bool {
+	switch op.name {
+	case "list_apps", "list_versions", "list_builds", "beta_groups", "group_builds", "screenshots", "crashes", "reviews", "workflows", "runs", "products", "localizations", "submissions":
+		return true
+	}
+	return false
+}
+
 func List(write bool) []Object {
 	var tools []Object
 	for i, op := range catalog {
@@ -68,6 +78,11 @@ func List(write bool) []Object {
 			}
 		}
 		desc := op.description
+		if op.collection() {
+			props["cursor"] = Object{"type": "string", "maxLength": 2048, "minLength": 1}
+			props["limit"] = Object{"type": "integer", "minimum": 1, "maximum": 100, "default": 25}
+			desc += ". Pass nextCursor as cursor with the same filters for another page."
+		}
 		if mutates {
 			desc += ". Obtain explicit user approval for this exact action before calling. Never retry automatically."
 			props["confirmed"] = Object{"type": "boolean", "const": true}
@@ -84,6 +99,14 @@ func (c *Client) Call(ctx context.Context, write bool, name string, args Object)
 			continue
 		}
 		keys := op.keys()
+		page := ""
+		if op.collection() {
+			var ok bool
+			page, ok = pageQuery(args)
+			if !ok {
+				return "Invalid page", true
+			}
+		}
 		if i >= len(queries) {
 			if !write || args["confirmed"] != true {
 				return "Approval required", true
@@ -102,6 +125,13 @@ func (c *Client) Call(ctx context.Context, write bool, name string, args Object)
 			a[k] = s
 		}
 		path := param.ReplaceAllStringFunc(op.path, func(s string) string { return a[s[1:]] })
+		if page != "" {
+			sep := "?"
+			if strings.Contains(path, "?") {
+				sep = "&"
+			}
+			path += sep + page
+		}
 		method, data := op.request(a)
 		var body []byte
 		if data != nil {

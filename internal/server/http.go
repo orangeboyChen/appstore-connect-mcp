@@ -14,6 +14,7 @@ import (
 )
 
 type Server struct {
+	ListenAddr             string
 	Apple                  *apple.Client
 	Events                 *events.Store
 	Reader, Writer, Origin string
@@ -27,6 +28,16 @@ type request struct {
 
 func (s Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	ready := func(w http.ResponseWriter, r *http.Request) {
+		if s.Events.Ping(r.Context()) != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+	mux.HandleFunc("GET /healthz", ready)
+	mux.HandleFunc("GET /readyz", ready)
 	mux.HandleFunc("POST /apple", s.Events.Ingest(s.Webhook))
 	mux.HandleFunc("/mcp", s.handle)
 	return mux

@@ -88,10 +88,13 @@ func TestEntry(t *testing.T) {
 		}
 		ts := httptest.NewServer(srv.Handler)
 		defer ts.Close()
-		send := func(method, token, origin, content, body string, status int) string {
+		send := func(method, token, origin, content, body string, status int, version ...string) string {
 			req, _ := http.NewRequest(method, ts.URL+"/mcp", strings.NewReader(body))
 			req.Header.Set("Authorization", "Bearer "+token)
 			req.Header.Set("Content-Type", content)
+			if len(version) > 0 {
+				req.Header.Set("MCP-Protocol-Version", version[0])
+			}
 			if origin != "" {
 				req.Header.Set("Origin", origin)
 			}
@@ -120,7 +123,50 @@ func TestEntry(t *testing.T) {
 		for _, m := range []string{"ping", "server/discover", "initialize", "tools/list", "events/list"} {
 			g.Expect(call(m, "{}")).To(ContainSubstring(`"result"`))
 		}
-		g.Expect(call("tools/list", "{}")).NotTo(ContainSubstring("resultType"))
+		const modern = "2026-07-28"
+		result := func(token, method, params, version string) map[string]any {
+			body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": json.RawMessage(params)})
+			raw := send("POST", token, "", mime, string(body), 200, version)
+			var reply struct{ Result map[string]any }
+			g.Expect(json.Unmarshal([]byte(raw), &reply)).To(Succeed())
+			g.Expect(reply.Result).NotTo(BeNil(), method)
+			return reply.Result
+		}
+		private := func(r map[string]any) {
+			g.Expect(r).To(HaveKeyWithValue("resultType", "complete"))
+			g.Expect(r).To(HaveKeyWithValue("ttlMs", float64(0)))
+			g.Expect(r).To(HaveKeyWithValue("cacheScope", "private"))
+		}
+		uncached := func(r map[string]any) {
+			g.Expect(r).NotTo(HaveKey("ttlMs"))
+			g.Expect(r).NotTo(HaveKey("cacheScope"))
+		}
+		private(result(s.Reader, "server/discover", "{}", ""))
+		for _, token := range []string{s.Reader, s.Writer} {
+			for _, version := range []string{"", "2025-11-25", modern} {
+				list := result(token, "tools/list", "{}", version)
+				if version == modern {
+					private(list)
+				} else {
+					uncached(list)
+					g.Expect(list).NotTo(HaveKey("resultType"))
+				}
+				tools := list["tools"]
+				mutation := ContainElement(HaveKeyWithValue("name", "submit_review"))
+				g.Expect(tools).To(ContainElement(HaveKeyWithValue("name", "list_apps")))
+				if token == s.Writer {
+					g.Expect(tools).To(mutation)
+				} else {
+					g.Expect(tools).NotTo(mutation)
+				}
+			}
+		}
+		private(result(s.Reader, "tools/list", `{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}`, ""))
+		uncached(result(s.Reader, "initialize", `{"protocolVersion":"2025-11-25"}`, ""))
+		for _, method := range []string{"events/list", "ping", "initialize"} {
+			uncached(result(s.Reader, method, "{}", modern))
+		}
+		uncached(result(s.Reader, "tools/call", `{"name":"list_apps"}`, modern))
 		g.Expect(call("events/list", `{"_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/events":{}}}}}`)).To(ContainSubstring("resultType"))
 		g.Expect(call("ping", "{}")).NotTo(ContainSubstring("resultType"))
 		g.Expect(call("events/list", "{}")).To(ContainSubstring("buildUploadStateUpdated"))

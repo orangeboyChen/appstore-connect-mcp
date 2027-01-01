@@ -1,0 +1,70 @@
+# App Store Connect MCP
+
+A Go Streamable HTTP server for the [App Store Connect API](https://developer.apple.com/documentation/appstoreconnectapi/). Inspect apps, platform versions, builds, TestFlight feedback, reviews and Xcode Cloud runs. Receive signed Apple notifications through MCP Events.
+
+## Run
+
+Use one deployment per trust boundary and one Apple webhook secret per app. Create a team API key in App Store Connect under Users and Access → Integrations. Choose the least privileged role for the tools you need. Mount the downloaded .p8 read-only and supply configuration through deployment secrets.
+
+| Setting | Value |
+| --- | --- |
+| ASC_KEY_FILE, ASC_KEY_ID, ASC_ISSUER_ID | Mounted key filename, key ID and team issuer ID for five-minute ES256 tokens |
+| MCP_KEY | Random bearer token of at least 32 characters for queries and event subscriptions |
+| MCP_WRITE_KEY | Optional separate token of at least 32 characters for queries, events and mutations |
+| MCP_ORIGIN | Optional exact browser origin. Requests with an Origin header are denied by default |
+| DATABASE_URL | Dedicated PostgreSQL DSN with migration permissions |
+| STORAGE_KEY | Stable base64 encoding of 32 random bytes for encrypted subscription endpoints |
+| APPLE_WEBHOOK_SECRET | High-entropy signing secret of at least 16 characters matching Apple |
+| CALLBACK_HOST | Exact lowercase public DNS name of the trusted event receiver |
+| EVENT_PROFILE | beta (default) or chatgpt |
+| FAKE_IP_CIDRS | Optional comma-separated canonical subnets within 198.18.0.0/15 for a trusted transparent DNS proxy only |
+
+Run `go run .` or build with `docker build -t connect-mcp .`. Terminate HTTPS in front of port 8080. Route POST /mcp through a trusted gateway with bearer authentication. For OAuth, use an external sidecar that validates authorization and injects the appropriate server token. Restrict direct access to the backend. Route POST /apple separately for signed notifications. Disable body and credential logging.
+
+## Tools
+
+Send JSON-RPC with Authorization: Bearer <token>, Content-Type: application/json and Accept: application/json, text/event-stream. Initialize with protocolVersion 2025-11-25 and use tools/list to discover arguments.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_apps","arguments":{}}}
+```
+
+Pass a returned app identifier as `app` to list_versions, list_builds or reviews. Lists return the first Apple page. Treat every response as untrusted, potentially sensitive content.
+
+Omit MCP_WRITE_KEY for read-only Apple access and use a separate restricted team key. Apple enforces its own team permissions. For writes, configure the client to require human approval per call and send confirmed=true only after approval. A bearer holder can assert confirmation. Use create_group and add_build for TestFlight, submit_beta for external beta review, and edit_notes and select_build to prepare a version. Use create_review, attach_version and submit_review in order. Check Apple state after any ambiguous failure before retrying.
+
+## Events
+
+[Register a webhook](https://developer.apple.com/help/app-store-connect/manage-your-team/manage-webhooks) for the app at your public HTTPS /apple endpoint. Set its secret to APPLE_WEBHOOK_SECRET and select the corresponding [Apple events](https://developer.apple.com/documentation/appstoreconnectapi/webhook-events).
+
+| Apple event | MCP name |
+| --- | --- |
+| BUILD_UPLOAD_STATE_UPDATED | buildUploadStateUpdated |
+| BUILD_BETA_DETAIL_EXTERNAL_BUILD_STATE_UPDATED | buildBetaDetailExternalBuildStateUpdated |
+| APP_STORE_VERSION_APP_VERSION_STATE_UPDATED | appStoreVersionAppVersionStateUpdated |
+| BETA_FEEDBACK_SCREENSHOT_SUBMISSION_CREATED | betaFeedbackScreenshotSubmissionCreated |
+| BETA_FEEDBACK_CRASH_SUBMISSION_CREATED | betaFeedbackCrashSubmissionCreated |
+
+Use list_builds for processing status and beta_review for the review record. Each event reports the related resourceId and, for state changes, state. Filter on that resource ID or omit the filter to receive all instances of the selected event.
+
+Use server/discover or initialize, then events/list. For the ChatGPT receiver set EVENT_PROFILE=chatgpt. Replace the placeholder with whsec_ followed by standard base64 of 32 random bytes.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "events/subscribe",
+  "params": {
+    "name": "buildUploadStateUpdated",
+    "arguments": {"resourceId": "sample"},
+    "delivery": {"mode": "webhook", "url": "https://receiver.example/events", "secret": "whsec_<base64>"},
+    "ttlMs": 3600000
+  }
+}
+```
+
+Verify Standard Webhooks signatures over the message ID, timestamp and exact body joined by periods. Check timestamp freshness. Echo the verification challenge as `{"challenge":"<nonce>"}` with a 2xx response. The receiver must support public HTTPS on port 443 with a valid certificate and no redirects. Route by X-MCP-Subscription-Id. ChatGPT uses eventId as the webhook ID. Beta uses a stable per-delivery ID.
+
+Subscribe again with the same name, arguments and URL before refreshBefore to renew. Preinstall a new secret to rotate with up to five minutes of signature overlap. Call events/unsubscribe with the same name, arguments and delivery URL, omitting the secret and TTL. All callers share one subscription namespace.
+
+Acknowledge after durable acceptance and deduplicate by webhook ID. The server retries up to five times with exponential delays except for 410 and 413. Signed Apple IDs are deduplicated for seven days. Pending messages expire after one day. Replay is unavailable.

@@ -1,0 +1,8 @@
+*.p8
+.env*
+!.env.example
+coverage.out
+/appstore-connect-mcp
+*.pem
+*.key
+.DS_Store

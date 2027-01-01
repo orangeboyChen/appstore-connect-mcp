@@ -1,0 +1,7 @@
+*
+!main.go
+!go.mod
+!go.sum
+!internal/
+!internal/**
+**/*_test.go

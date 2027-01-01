@@ -18,8 +18,6 @@ Copy [.env.example](.env.example) to .env for local use. Fill in the required se
 | DATABASE_URL | Dedicated PostgreSQL DSN with migration permissions |
 | STORAGE_KEY | Stable base64 encoding of 32 random bytes for encrypted subscription endpoints |
 | APPLE_WEBHOOK_SECRET | High-entropy signing secret of at least 16 characters matching Apple |
-| CALLBACK_HOST | Exact lowercase public DNS name of the trusted event receiver |
-| EVENTS_PROFILE | beta (default) or chatgpt |
 | MCP_EVENTS_ALLOWED_CIDRS | Optional comma-separated canonical subnets within 198.18.0.0/15 for a trusted transparent DNS proxy only |
 
 Run `go run .` or build with `docker build -t connect-mcp .`. Terminate HTTPS in front of the listener. GET /livez checks process liveness. GET /readyz and /healthz ping PostgreSQL with a one-second timeout. Startup checks all active subscription credentials against STORAGE_KEY. Keep this key stable across restarts. Route POST /mcp through a trusted gateway with bearer authentication. For OAuth, use an external sidecar that validates authorization and injects the appropriate server token. Restrict direct access to the backend. Route POST /apple separately for signed notifications. Disable body and credential logging.
@@ -50,7 +48,7 @@ Omit MCP_WRITE_KEY for read-only Apple access and use a separate restricted team
 
 Use get_screenshot or get_crash with the notification resourceId as screenshot or crash to retrieve a single submission. Use list_builds for processing status and beta_review for the review record. Each event reports the related resourceId and, for state changes, state. Filter on that resource ID or omit the filter to receive all instances of the selected event.
 
-Use server/discover or initialize, then events/list. For the ChatGPT receiver set EVENTS_PROFILE=chatgpt. Replace the placeholder with whsec_ followed by standard base64 of 32 random bytes.
+Use server/discover or initialize, then events/list. Replace the placeholder with whsec_ followed by standard base64 of 32 random bytes.
 
 ```json
 {
@@ -66,7 +64,7 @@ Use server/discover or initialize, then events/list. For the ChatGPT receiver se
 }
 ```
 
-Verify Standard Webhooks signatures over the message ID, timestamp and exact body joined by periods. Check timestamp freshness. Echo the verification challenge as `{"challenge":"<nonce>"}` with a 2xx response. The receiver must support public HTTPS on port 443 with a valid certificate and no redirects. Route by X-MCP-Subscription-Id. ChatGPT uses eventId as the webhook ID. Beta uses a stable per-delivery ID.
+Verify Standard Webhooks signatures over the message ID, timestamp and exact body joined by periods. Check timestamp freshness. Echo the verification challenge as `{"challenge":"<nonce>"}` with a 2xx response. Each subscription supplies its own delivery URL. The receiver must support public HTTPS on port 443 with a valid certificate and no redirects. Route by X-MCP-Subscription-Id. Clients declaring the Events extension in per-request client capabilities receive a stable per-delivery webhook ID. Direct events clients such as ChatGPT receive eventId as the webhook ID.
 
 Subscribe again with the same name, arguments and URL before refreshBefore to renew. Preinstall a new secret to rotate with up to five minutes of signature overlap. Call events/unsubscribe with the same name, arguments and delivery URL, omitting the secret and TTL. All callers share one subscription namespace.
 

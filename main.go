@@ -25,9 +25,9 @@ func configure(get func(string) string) (server.Server, error) {
 	s.Writer = get("MCP_WRITE_KEY")
 	s.Origin = get("MCP_ORIGIN")
 	s.Webhook = []byte(get("APPLE_WEBHOOK_SECRET"))
-	profile := get("EVENTS_PROFILE")
+
 	dsn := get("DATABASE_URL")
-	if len(s.Reader) < 32 || s.Writer != "" && (s.Reader == s.Writer || len(s.Writer) < 32) || len(s.Webhook) < 16 || dsn == "" || profile != "" && profile != "beta" && profile != "chatgpt" {
+	if len(s.Reader) < 32 || s.Writer != "" && (s.Reader == s.Writer || len(s.Writer) < 32) || len(s.Webhook) < 16 || dsn == "" {
 		return s, bad
 	}
 	raw, e := os.ReadFile(get("ASC_KEY_FILE"))
@@ -38,7 +38,7 @@ func configure(get func(string) string) (server.Server, error) {
 	if e != nil {
 		return s, bad
 	}
-	hook, e := events.NewHook(get("CALLBACK_HOST"), get("MCP_EVENTS_ALLOWED_CIDRS"), profile == "chatgpt")
+	hook, e := events.NewHook(get("MCP_EVENTS_ALLOWED_CIDRS"))
 	if e != nil {
 		return s, bad
 	}

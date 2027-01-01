@@ -43,7 +43,7 @@ func TestEntry(t *testing.T) {
 	env["ASC_ISSUER_ID"] = "team"
 	env["ASC_KEY_ID"] = "example"
 	invalid()
-	env["CALLBACK_HOST"] = "receiver.example"
+
 	env["STORAGE_KEY"] = base64.StdEncoding.EncodeToString(make([]byte, 32))
 	env["STORAGE_KEY"] += "!"
 	invalid()
@@ -52,12 +52,12 @@ func TestEntry(t *testing.T) {
 	g.Expect(e).NotTo(HaveOccurred())
 	g.Expect(defaults.ListenAddr).To(Equal(":8080"))
 	env["LISTEN_ADDR"] = ":9090"
-	env["EVENTS_PROFILE"] = "chatgpt"
+
 	env["MCP_EVENTS_ALLOWED_CIDRS"] = "0.0.0.0/0"
 	invalid()
 	delete(env, "MCP_EVENTS_ALLOWED_CIDRS")
 	s, e := configure(get)
-	g.Expect(s.Events.Chat).To(BeTrue())
+
 	g.Expect(e).NotTo(HaveOccurred())
 	s.Apple.HTTP.Transport = fake(func(r *http.Request) (*http.Response, error) {
 		g.Expect(r.Method).To(Equal("GET"))
@@ -120,6 +120,8 @@ func TestEntry(t *testing.T) {
 		for _, m := range []string{"ping", "server/discover", "initialize", "tools/list", "events/list"} {
 			g.Expect(call(m, "{}")).To(ContainSubstring(`"result"`))
 		}
+		g.Expect(call("tools/list", "{}")).NotTo(ContainSubstring("resultType"))
+		g.Expect(call("events/list", `{"_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/events":{}}}}}`)).To(ContainSubstring("resultType"))
 		g.Expect(call("ping", "{}")).NotTo(ContainSubstring("resultType"))
 		g.Expect(call("events/list", "{}")).To(ContainSubstring("buildUploadStateUpdated"))
 		g.Expect(call("initialize", `{"protocolVersion":"2026-07-28"}`)).To(ContainSubstring("complete"))

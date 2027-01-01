@@ -33,14 +33,13 @@ func (f round) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) 
 var _ = Describe("Callback protection", func() {
 	It("pins the authority and restricts proxy networks", func() {
 		for _, cidr := range []string{"0.0.0.0/0", "198.18.0.1/24", "198.18.0.0/14", "invalid"} {
-			_, e := NewHook("receiver.example", cidr, false)
+			_, e := NewHook(cidr)
 			Expect(e).To(HaveOccurred())
 		}
-		_, e := NewHook("localhost", "", false)
-		Expect(e).To(HaveOccurred())
-		h, e := NewHook("receiver.example", "198.18.0.0/24", false)
+		h, e := NewHook("198.18.0.0/24")
 		Expect(e).NotTo(HaveOccurred())
-		for _, u := range []string{"http://receiver.example/a", "https://receiver.example:443/a", "https://bad@receiver.example/a", "https://receiver.example/a#b", "%"} {
+		Expect(h.Allowed("https://second.example/endpoint")).To(BeTrue())
+		for _, u := range []string{"https://localhost/test", "https://127.0.0.1/test", "https://[::1]/test", "http://receiver.example/a", "https://receiver.example:443/a", "https://bad@receiver.example/a", "https://receiver.example/a#b", "%"} {
 			Expect(h.Allowed(u)).To(BeFalse())
 		}
 		for _, v := range []string{"127.0.0.1", "::1", "fd00::1", "198.18.0.1", "2001:db8::1", "100.64.0.1"} {
@@ -50,7 +49,7 @@ var _ = Describe("Callback protection", func() {
 		Expect(permitted(netip.MustParseAddr("1.1.1.1"), nil)).To(BeTrue())
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		_, err := h.client.Transport.(*http.Transport).DialContext(ctx, "tcp", "")
+		_, err := h.client.Transport.(*http.Transport).DialContext(ctx, "tcp", "receiver.example:443")
 		Expect(err).To(HaveOccurred())
 		Expect(h.client.CheckRedirect(nil, nil)).To(Equal(http.ErrUseLastResponse))
 	})
@@ -77,7 +76,7 @@ var _ = Describe("Callback protection", func() {
 		Expect(calls).To(Equal([]string{"198.18.0.1:443", "1.1.1.1:443"}))
 	})
 	It("signs raw bytes and verifies challenges", func() {
-		h, _ := NewHook("receiver.example", "", false)
+		h, _ := NewHook("")
 		sub := Subscription{ID: "sub_test", Endpoint: Endpoint{URL: "https://receiver.example/test", Secret: []byte("sample"), Previous: []byte("old"), Until: time.Now().Add(time.Minute)}}
 		echo := true
 		h.client.Transport = round(func(r *http.Request) (*http.Response, error) {
@@ -110,14 +109,15 @@ var _ = Describe("Signed pipeline", Serial, func() {
 		Expect(dsn).NotTo(BeEmpty())
 		_, e := Open("", nil, nil)
 		Expect(e).To(HaveOccurred())
-		hook, _ := NewHook("receiver.example", "", false)
+		hook, _ := NewHook("")
 		s, e := Open(dsn, make([]byte, 32), hook)
 		Expect(e).NotTo(HaveOccurred())
 		mock := NewMockCallback(gomock.NewController(GinkgoT()))
 		s.hook = mock
 		mock.EXPECT().Allowed(gomock.Any()).Return(true).AnyTimes()
 		name := "buildUploadStateUpdated"
-		p := Options{Name: name}
+		caps := Obj{"io.modelcontextprotocol/clientCapabilities": Obj{"extensions": Obj{"io.modelcontextprotocol/events": Obj{}}}}
+		p := Options{Name: name, Meta: caps}
 		p.Delivery.Mode = "webhook"
 		p.Delivery.URL = "https://receiver.example/test"
 		p.Delivery.Secret = "whsec_" + base64.StdEncoding.EncodeToString(make([]byte, 32))
@@ -211,12 +211,19 @@ var _ = Describe("Signed pipeline", Serial, func() {
 		Expect(jobs[0].Attempts).To(Equal(1))
 		jobs[0].Due = time.Now()
 		Expect(s.db.Save(&jobs[0]).Error).To(Succeed())
-		s.Chat = true
-		mock.EXPECT().Post(ctx, gomock.Any(), jobs[0].EventID, jobs[0].Body).Return(200)
+
+		mock.EXPECT().Post(ctx, gomock.Any(), jobs[0].ID, jobs[0].Body).Return(200)
 		Expect(s.deliver(ctx)).To(Succeed())
 		Expect(s.deliver(ctx)).To(Succeed())
 		Expect(s.db.Find(&jobs).Error).To(Succeed())
 		Expect(jobs).To(BeEmpty())
+		p.Meta = nil
+		Expect(change(false)).To(BeNil())
+		Expect(post(strings.Replace(body, `"id":"`, `"id":"extra_`, 1), true)).To(Equal(204))
+		Expect(s.db.Find(&jobs).Error).To(Succeed())
+		Expect(jobs).To(HaveLen(1))
+		mock.EXPECT().Post(ctx, gomock.Any(), jobs[0].EventID, jobs[0].Body).Return(200)
+		Expect(s.deliver(ctx)).To(Succeed())
 		age := int64(60000)
 		p.MaxAge = &age
 		Expect(change(false)).To(BeNil())
@@ -240,7 +247,7 @@ var _ = Describe("Signed pipeline", Serial, func() {
 		p.Delivery.Secret = ""
 		Expect(change(true)).To(BeNil())
 		Expect(change(true)).To(BeNil())
-		s.Chat = false
+		p.Meta = caps
 		Expect(change(true)).To(HaveKeyWithValue("code", -32023))
 		p.Arguments.ResourceID = "other"
 		Expect(change(true)).To(BeNil())
@@ -248,7 +255,7 @@ var _ = Describe("Signed pipeline", Serial, func() {
 	})
 	It("lists only documented types and rejects malformed grants", func() {
 		Expect(List()).To(HaveLen(5))
-		s := Store{hook: &Hook{Host: "receiver.example"}}
+		s := Store{hook: &Hook{}}
 		p := Options{}
 		for _, field := range []string{"name", "url", "mode", "secret"} {
 			_, err := s.Change(context.Background(), p, false)

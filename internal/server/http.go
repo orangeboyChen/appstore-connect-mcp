@@ -87,12 +87,13 @@ func (s Server) handle(w http.ResponseWriter, r *http.Request) {
 			reply["error"] = failure
 		} else {
 			var p struct {
-				ProtocolVersion string
-				Meta            map[string]any `json:"_meta"`
+				events.Options
 			}
 			_ = json.Unmarshal(q.Params, &p)
 			const modern = "2026-07-28"
-			if q.Method == "server/discover" || p.ProtocolVersion == modern || p.Meta["io.modelcontextprotocol/protocolVersion"] == modern || r.Header.Get("MCP-Protocol-Version") == modern || !s.Events.Chat && q.Method != "initialize" {
+			modernRequest := q.Method == "server/discover" || q.Method == "initialize" && result["protocolVersion"] == modern ||
+				p.Meta["io.modelcontextprotocol/protocolVersion"] == modern || r.Header.Get("MCP-Protocol-Version") == modern
+			if modernRequest || strings.HasPrefix(q.Method, "events/") && p.DeclaresExtension() {
 				result["resultType"] = "complete"
 			}
 			reply["result"] = result

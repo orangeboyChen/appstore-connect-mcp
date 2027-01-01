@@ -21,18 +21,14 @@ import (
 )
 
 type Hook struct {
-	Host   string
-	Chat   bool
 	client *http.Client
 }
 
 var dns = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 
-func NewHook(host, cidrs string, chat bool) (*Hook, error) {
+func NewHook(cidrs string) (*Hook, error) {
 	invalid := errors.New("invalid callback policy")
-	if !dns.MatchString(host) || len(host) > 253 {
-		return nil, invalid
-	}
+
 	var extra []netip.Prefix
 	pool := netip.MustParsePrefix("198.18.0.0/15")
 	if cidrs != "" {
@@ -44,14 +40,18 @@ func NewHook(host, cidrs string, chat bool) (*Hook, error) {
 			extra = append(extra, p)
 		}
 	}
-	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil || port != "443" || !validHost(host) {
+			return nil, invalid
+		}
 		ips, e := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		if e != nil {
 			return nil, e
 		}
 		return dialAllowed(ctx, ips, extra, new(net.Dialer).DialContext)
 	}}
-	return &Hook{host, chat, &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &Hook{client: &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 // Pin each TCP attempt to a validated address while preserving the hostname for TLS.
@@ -92,9 +92,11 @@ func permitted(ip netip.Addr, extra []netip.Prefix) bool {
 	return true
 }
 
+func validHost(host string) bool { return len(host) <= 253 && dns.MatchString(host) }
+
 func (h *Hook) Allowed(raw string) bool {
 	u, e := url.Parse(raw)
-	return e == nil && u.Scheme == "https" && u.Host == h.Host && u.User == nil && u.Path != "" && len(raw) <= 2048 && !strings.ContainsAny(raw, "#\\")
+	return e == nil && u.Scheme == "https" && validHost(u.Host) && u.User == nil && u.Path != "" && len(raw) <= 2048 && !strings.ContainsAny(raw, "#\\")
 }
 
 func (h *Hook) Post(ctx context.Context, s Subscription, id string, body []byte) int {

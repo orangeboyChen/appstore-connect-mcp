@@ -20,6 +20,7 @@ import (
 )
 
 type Subscription struct {
+	UseEventID                     bool
 	ID, Name, Resource, Generation string
 	Expires                        time.Time
 	MaxAgeMs                       int64
@@ -51,7 +52,6 @@ type Store struct {
 	db   *gorm.DB
 	box  cipher.AEAD
 	hook Callback
-	Chat bool
 }
 
 func Open(dsn string, key []byte, h *Hook) (*Store, error) {
@@ -64,7 +64,7 @@ func Open(dsn string, key []byte, h *Hook) (*Store, error) {
 	if e != nil {
 		return nil, e
 	}
-	store := &Store{db, box, h, h.Chat}
+	store := &Store{db, box, h}
 	err := db.AutoMigrate(&Subscription{}, &Receipt{}, &Delivery{})
 	if err == nil {
 		var batch []Subscription
@@ -104,6 +104,16 @@ type Options struct {
 	MaxAge    *int64 `json:"maxAgeMs"`
 	Cursor    *string
 }
+
+// Beta clients advertise the extension per request. Direct events clients
+// use the event ID as their signed webhook ID.
+func (p Options) DeclaresExtension() bool {
+	caps, _ := p.Meta["io.modelcontextprotocol/clientCapabilities"].(map[string]any)
+	extensions, _ := caps["extensions"].(map[string]any)
+	_, ok := extensions["io.modelcontextprotocol/events"].(map[string]any)
+	return ok
+}
+
 type Obj = map[string]any
 
 func problem(code int, message string) Obj { return Obj{"code": code, "message": message} }
@@ -118,7 +128,7 @@ func (s *Store) Change(ctx context.Context, p Options, remove bool) (Obj, Obj) {
 		return nil, invalid
 	}
 	sum := sha256.Sum256([]byte(p.Name + "\n" + p.Arguments.ResourceID + "\n" + d.URL))
-	sub := Subscription{ID: "sub_" + hex.EncodeToString(sum[:]), Name: p.Name, Resource: p.Arguments.ResourceID}
+	sub := Subscription{UseEventID: !p.DeclaresExtension(), ID: "sub_" + hex.EncodeToString(sum[:]), Name: p.Name, Resource: p.Arguments.ResourceID}
 
 	if remove {
 		if d.Secret != "" || d.Mode != "" && d.Mode != "webhook" {
@@ -128,7 +138,7 @@ func (s *Store) Change(ctx context.Context, p Options, remove bool) (Obj, Obj) {
 		if r.Error != nil {
 			return nil, failure
 		}
-		if r.RowsAffected == 0 && !s.Chat {
+		if r.RowsAffected == 0 && !sub.UseEventID {
 			return nil, problem(-32023, "Unknown subscription")
 		}
 		return Obj{}, nil
@@ -157,7 +167,7 @@ func (s *Store) Change(ctx context.Context, p Options, remove bool) (Obj, Obj) {
 	sub.Endpoint = Endpoint{URL: d.URL, Secret: secret}
 	if s.hook.Post(ctx, sub, "msg_"+rand.Text(), nil)/100 != 2 {
 		code := -32027
-		if s.Chat {
+		if sub.UseEventID {
 			code = -32015
 		}
 		return nil, Obj{"code": code, "message": "Verification failed", "data": Obj{"reason": "challenge_failed"}}
@@ -253,7 +263,7 @@ func (s *Store) deliver(ctx context.Context) error {
 				return e
 			}
 			id := job.ID
-			if s.Chat {
+			if sub.UseEventID {
 				id = job.EventID
 			}
 			status := s.hook.Post(ctx, sub, id, job.Body)

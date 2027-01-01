@@ -190,6 +190,7 @@ var _ = Describe("Signed pipeline", Serial, func() {
 		for _, bad := range []string{strings.Replace(body, "COMPLETE", "", 1), strings.Replace(body, "fixture", "../", 1), strings.Replace(body, "newState", "timestamp\":\"2000-01-01T00:00:00Z\",\"newState", 1)} {
 			Expect(post(bad, true)).To(Equal(400))
 		}
+		received := time.Now().UTC()
 		for range 2 {
 			Expect(post(body, true)).To(Equal(204))
 		}
@@ -197,6 +198,10 @@ var _ = Describe("Signed pipeline", Serial, func() {
 		Expect(s.db.Find(&jobs).Error).To(Succeed())
 		Expect(jobs).To(HaveLen(1))
 		Expect(string(jobs[0].Body)).To(ContainSubstring("COMPLETE"))
+		var event struct{ Timestamp time.Time }
+		Expect(json.Unmarshal(jobs[0].Body, &event)).To(Succeed())
+		Expect(event.Timestamp).To(BeTemporally(">=", received))
+		Expect(event.Timestamp).To(BeTemporally("<=", time.Now()))
 		mock.EXPECT().Post(ctx, gomock.Any(), jobs[0].ID, jobs[0].Body).DoAndReturn(func(_ context.Context, sub Subscription, _ string, _ []byte) int {
 			Expect(sub.Previous).To(HaveLen(32))
 			return 500
@@ -209,6 +214,26 @@ var _ = Describe("Signed pipeline", Serial, func() {
 		s.Chat = true
 		mock.EXPECT().Post(ctx, gomock.Any(), jobs[0].EventID, jobs[0].Body).Return(200)
 		Expect(s.deliver(ctx)).To(Succeed())
+		Expect(s.deliver(ctx)).To(Succeed())
+		Expect(s.db.Find(&jobs).Error).To(Succeed())
+		Expect(jobs).To(BeEmpty())
+		age := int64(60000)
+		p.MaxAge = &age
+		Expect(change(false)).To(BeNil())
+		occurred := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
+		var delayedObj Obj
+		Expect(json.Unmarshal([]byte(body), &delayedObj)).To(Succeed())
+		data := delayedObj["data"].(Obj)
+		data["id"] = rand.Text()
+		data["attributes"].(Obj)["timestamp"] = occurred
+		raw, _ := json.Marshal(delayedObj)
+		delayed := string(raw)
+		Expect(post(delayed, true)).To(Equal(204))
+		Expect(s.db.Find(&jobs).Error).To(Succeed())
+		Expect(jobs).To(HaveLen(1))
+		Expect(json.Unmarshal(jobs[0].Body, &event)).To(Succeed())
+		Expect(event.Timestamp).To(BeTemporally("==", occurred))
+		Expect(jobs[0].CreatedAt).To(BeTemporally(">", occurred.Add(50*time.Minute)))
 		Expect(s.deliver(ctx)).To(Succeed())
 		Expect(s.db.Find(&jobs).Error).To(Succeed())
 		Expect(jobs).To(BeEmpty())

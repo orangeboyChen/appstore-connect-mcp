@@ -68,4 +68,6 @@ Verify Standard Webhooks signatures over the message ID, timestamp and exact bod
 
 Subscribe again with the same name, arguments and URL before refreshBefore to renew. Preinstall a new secret to rotate with up to five minutes of signature overlap. Call events/unsubscribe with the same name, arguments and delivery URL, omitting the secret and TTL. All callers share one subscription namespace.
 
+Event timestamps use Apple's occurrence time, falling back to receipt time when absent (for example, build upload updates). A positive maxAgeMs limits delivery age from that timestamp, including retries. Queue retention starts at ingestion.
+
 Acknowledge after durable acceptance and deduplicate by webhook ID. The server retries up to five times with exponential delays except for 410 and 413. Signed Apple IDs are deduplicated for seven days. Pending messages expire after one day. Replay is unavailable.

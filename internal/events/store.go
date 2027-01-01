@@ -205,7 +205,7 @@ func (s *Store) decrypt(sub *Subscription) error {
 	return json.Unmarshal(raw, &sub.Endpoint)
 }
 
-func (s *Store) enqueue(ctx context.Context, id, name string, data Obj) error {
+func (s *Store) enqueue(ctx context.Context, id, name string, data Obj, occurred time.Time) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		r := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&Receipt{ID: id})
 		if r.Error != nil || r.RowsAffected == 0 {
@@ -216,7 +216,7 @@ func (s *Store) enqueue(ctx context.Context, id, name string, data Obj) error {
 		if e := tx.Where(&Subscription{Name: name}).Where(clause.Gt{Column: "expires", Value: now}).Find(&subs).Error; e != nil {
 			return e
 		}
-		body, _ := json.Marshal(Obj{"name": name, "eventId": "evt_" + id, "timestamp": now, "data": data, "cursor": nil})
+		body, _ := json.Marshal(Obj{"name": name, "eventId": "evt_" + id, "timestamp": occurred, "data": data, "cursor": nil})
 		for _, sub := range subs {
 			if sub.Resource != "" && sub.Resource != data["resourceId"] {
 				continue
@@ -228,6 +228,12 @@ func (s *Store) enqueue(ctx context.Context, id, name string, data Obj) error {
 		}
 		return nil
 	})
+}
+
+// Use the signed envelope timestamp on every retry. CreatedAt governs queue retention only.
+func (job Delivery) fresh(maxAgeMs int64) bool {
+	var event struct{ Timestamp time.Time }
+	return json.Unmarshal(job.Body, &event) == nil && time.Since(event.Timestamp) <= time.Duration(maxAgeMs)*time.Millisecond
 }
 
 func (s *Store) deliver(ctx context.Context) error {
@@ -242,7 +248,7 @@ func (s *Store) deliver(ctx context.Context) error {
 		if r.Error != nil {
 			return r.Error
 		}
-		if r.RowsAffected > 0 && (sub.MaxAgeMs == 0 || time.Since(job.CreatedAt) <= time.Duration(sub.MaxAgeMs)*time.Millisecond) {
+		if r.RowsAffected > 0 && (sub.MaxAgeMs == 0 || job.fresh(sub.MaxAgeMs)) {
 			if e := s.decrypt(&sub); e != nil {
 				return e
 			}

@@ -45,6 +45,7 @@ type notification struct {
 
 func (s *Store) Ingest(key []byte) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		received := time.Now().UTC()
 		raw, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 256<<10))
 		if e != nil {
 			w.WriteHeader(413)
@@ -81,15 +82,17 @@ func (s *Store) Ingest(key []byte) http.HandlerFunc {
 			w.WriteHeader(400)
 			return
 		}
+		occurred := received
 		if a.Timestamp != "" {
 			t, err := time.Parse(time.RFC3339Nano, a.Timestamp)
-			if err != nil || time.Since(t) > 7*24*time.Hour || time.Until(t) > 5*time.Minute {
+			if err != nil || received.Sub(t) > 7*24*time.Hour || t.Sub(received) > 5*time.Minute {
 				w.WriteHeader(400)
 				return
 			}
+			occurred = t.UTC()
 		}
 		sum := sha256.Sum256([]byte(strings.Join([]string{d.Type, d.ID}, ":")))
-		if s.enqueue(r.Context(), hex.EncodeToString(sum[:]), d.Type, payload) != nil {
+		if s.enqueue(r.Context(), hex.EncodeToString(sum[:]), d.Type, payload, occurred) != nil {
 			w.WriteHeader(503)
 			return
 		}

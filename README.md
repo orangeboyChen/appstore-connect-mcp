@@ -21,6 +21,8 @@ Copy [.env.example](.env.example) to .env for local use. Fill in the required se
 | MCP_EVENTS_ALLOWED_CIDRS | Optional comma-separated canonical subnets within 198.18.0.0/15 for a trusted transparent DNS proxy only |
 | MCP_EVENTS_CALLBACK_ORIGINS | Optional comma-separated exact HTTPS callback origins, for example `https://receiver.example,https://agent.example:54443`; when unset, the default HTTPS port remains required. |
 
+Explicit administrator-configured `MCP_EVENTS_CALLBACK_ORIGINS` origins may resolve to ordinary private LAN addresses (RFC1918 IPv4 or IPv6 ULA). Each exact HTTPS hostname and effective port is checked before DNS resolution, each selected IP is validated, TLS verifies the original hostname, and redirects are refused. Loopback, link-local and other special addresses are not enabled by this policy. With no explicit origins the legacy public-address policy is unchanged. Only configure origins controlled and trusted by the operator.
+
 Run `go run .` or build with `docker build -t connect-mcp .`. Terminate HTTPS in front of the listener. GET /livez checks process liveness. GET /readyz and /healthz ping PostgreSQL with a one-second timeout. Startup checks all active subscription credentials against STORAGE_KEY. Keep this key stable across restarts. Route POST /mcp through a trusted gateway with bearer authentication. For OAuth, use an external sidecar that validates authorization and injects the appropriate server token. Restrict direct access to the backend. Route POST /apple separately for signed notifications. Disable body and credential logging.
 
 ## Tools

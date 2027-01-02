@@ -67,11 +67,11 @@ var _ = Describe("Callback protection", func() {
 			return nil, errors.New("unreachable")
 		}
 		ctx := context.Background()
-		_, err := dialAllowed(ctx, ips, nil, "443", dial)
+		_, err := dialAllowed(ctx, ips, nil, "agent.example:443", nil, dial)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(calls).To(Equal([]string{"1.1.1.1:443", "8.8.8.8:443"}))
 		calls = nil
-		_, err = dialAllowed(ctx, ips[:6], []netip.Prefix{netip.MustParsePrefix("198.18.0.0/24")}, "443", dial)
+		_, err = dialAllowed(ctx, ips[:6], []netip.Prefix{netip.MustParsePrefix("198.18.0.0/24")}, "agent.example:443", nil, dial)
 		Expect(err).To(HaveOccurred())
 		Expect(calls).To(Equal([]string{"198.18.0.1:443", "1.1.1.1:443"}))
 	})

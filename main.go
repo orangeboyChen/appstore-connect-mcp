@@ -38,7 +38,7 @@ func configure(get func(string) string) (server.Server, error) {
 	if e != nil {
 		return s, bad
 	}
-	hook, e := events.NewHook(get("MCP_EVENTS_ALLOWED_CIDRS"))
+	hook, e := events.NewHook(get("MCP_EVENTS_ALLOWED_CIDRS"), get("MCP_EVENTS_CALLBACK_ORIGINS"))
 	if e != nil {
 		return s, bad
 	}

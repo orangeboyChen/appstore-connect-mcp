@@ -33,10 +33,10 @@ func (f round) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) 
 var _ = Describe("Callback protection", func() {
 	It("pins the authority and restricts proxy networks", func() {
 		for _, cidr := range []string{"0.0.0.0/0", "198.18.0.1/24", "198.18.0.0/14", "invalid"} {
-			_, e := NewHook(cidr)
+			_, e := NewHook(cidr, "")
 			Expect(e).To(HaveOccurred())
 		}
-		h, e := NewHook("198.18.0.0/24")
+		h, e := NewHook("198.18.0.0/24", "")
 		Expect(e).NotTo(HaveOccurred())
 		Expect(h.Allowed("https://second.example/endpoint")).To(BeTrue())
 		for _, u := range []string{"https://localhost/test", "https://127.0.0.1/test", "https://[::1]/test", "http://receiver.example/a", "https://receiver.example:443/a", "https://bad@receiver.example/a", "https://receiver.example/a#b", "%"} {
@@ -67,16 +67,16 @@ var _ = Describe("Callback protection", func() {
 			return nil, errors.New("unreachable")
 		}
 		ctx := context.Background()
-		_, err := dialAllowed(ctx, ips, nil, dial)
+		_, err := dialAllowed(ctx, ips, nil, "443", dial)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(calls).To(Equal([]string{"1.1.1.1:443", "8.8.8.8:443"}))
 		calls = nil
-		_, err = dialAllowed(ctx, ips[:6], []netip.Prefix{netip.MustParsePrefix("198.18.0.0/24")}, dial)
+		_, err = dialAllowed(ctx, ips[:6], []netip.Prefix{netip.MustParsePrefix("198.18.0.0/24")}, "443", dial)
 		Expect(err).To(HaveOccurred())
 		Expect(calls).To(Equal([]string{"198.18.0.1:443", "1.1.1.1:443"}))
 	})
 	It("signs raw bytes and verifies challenges", func() {
-		h, _ := NewHook("")
+		h, _ := NewHook("", "")
 		sub := Subscription{ID: "sub_test", Endpoint: Endpoint{URL: "https://receiver.example/test", Secret: []byte("sample"), Previous: []byte("old"), Until: time.Now().Add(time.Minute)}}
 		echo := true
 		h.client.Transport = round(func(r *http.Request) (*http.Response, error) {
@@ -109,7 +109,7 @@ var _ = Describe("Signed pipeline", Serial, func() {
 		Expect(dsn).NotTo(BeEmpty())
 		_, e := Open("", nil, nil)
 		Expect(e).To(HaveOccurred())
-		hook, _ := NewHook("")
+		hook, _ := NewHook("", "")
 		s, e := Open(dsn, make([]byte, 32), hook)
 		Expect(e).NotTo(HaveOccurred())
 		mock := NewMockCallback(gomock.NewController(GinkgoT()))

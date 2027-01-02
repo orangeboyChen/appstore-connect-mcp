@@ -28,6 +28,6 @@ func TestConfiguredCallbackOrigins(t *testing.T) {
 		g.Expect(address).To(Equal("11.1.2.3:54443"))
 		return nil, nil
 	}
-	_, err = dialAllowed(t.Context(), []netip.Addr{netip.MustParseAddr("11.1.2.3")}, nil, "54443", dial)
+	_, err = dialAllowed(t.Context(), []netip.Addr{netip.MustParseAddr("11.1.2.3")}, nil, "agent.example:54443", nil, dial)
 	g.Expect(err).NotTo(HaveOccurred())
 }

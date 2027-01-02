@@ -6,10 +6,12 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -26,6 +28,11 @@ type Hook struct {
 	client  *http.Client
 	origins callbackorigin.List
 }
+
+var (
+	errCallbackOrigin  = errors.New("callback origin not permitted")
+	errCallbackAddress = errors.New("callback address rejected")
+)
 
 var dns = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 
@@ -50,22 +57,26 @@ func NewHook(cidrs, callbackOrigins string) (*Hook, error) {
 	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil || !validHost(strings.ToLower(host)) || (len(origins) == 0 && port != "443") || (len(origins) != 0 && !origins.MatchesAddress(address)) {
-			return nil, invalid
+			return nil, errCallbackOrigin
 		}
 		ips, e := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		if e != nil {
 			return nil, e
 		}
-		return dialAllowed(ctx, ips, extra, port, new(net.Dialer).DialContext)
+		return dialAllowed(ctx, ips, extra, address, origins, new(net.Dialer).DialContext)
 	}}
 	return &Hook{origins: origins, client: &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 // Pin each TCP attempt to a validated address while preserving the hostname for TLS.
-func dialAllowed(ctx context.Context, ips []netip.Addr, extra []netip.Prefix, port string, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
-	last := errors.New("no permitted callback address")
+func dialAllowed(ctx context.Context, ips []netip.Addr, extra []netip.Prefix, address string, origins callbackorigin.List, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	_, port, err := net.SplitHostPort(address)
+	if err != nil || (len(origins) != 0 && !origins.MatchesAddress(address)) {
+		return nil, errCallbackOrigin
+	}
+	last := errCallbackAddress
 	for _, ip := range ips {
-		if !permitted(ip.Unmap(), extra) {
+		if !permitted(ip.Unmap(), extra) && !origins.AllowsLAN(address, ip) {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -114,6 +125,9 @@ func (h *Hook) Allowed(raw string) bool {
 
 func (h *Hook) Post(ctx context.Context, s Subscription, id string, body []byte) int {
 	if !h.Allowed(s.URL) {
+		if body == nil {
+			slog.Warn("callback verification failed", "reason", "origin_policy")
+		}
 		return 0
 	}
 	challenge := ""
@@ -143,10 +157,16 @@ func (h *Hook) Post(ctx context.Context, s Subscription, id string, body []byte)
 	req.Header.Set("X-MCP-Subscription-Id", s.ID)
 	resp, e := h.client.Do(req)
 	if e != nil {
+		if challenge != "" {
+			slog.Warn("callback verification failed", "reason", callbackFailureReason(e))
+		}
 		return 0
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if challenge != "" {
+		if resp.StatusCode/100 != 2 {
+			slog.Warn("callback verification failed", "reason", "http_error", "http_status", resp.StatusCode)
+		}
 		var ack struct{ Challenge string }
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4097))
 		if len(raw) > 4096 || json.Unmarshal(raw, &ack) != nil || ack.Challenge != challenge {
@@ -154,4 +174,23 @@ func (h *Hook) Post(ctx context.Context, s Subscription, id string, body []byte)
 		}
 	}
 	return resp.StatusCode
+}
+
+func callbackFailureReason(err error) string {
+	var cert *tls.CertificateVerificationError
+	var dnsErr *net.DNSError
+	switch {
+	case errors.Is(err, errCallbackOrigin):
+		return "origin_policy"
+	case errors.Is(err, errCallbackAddress):
+		return "address_rejected"
+	case errors.As(err, &cert):
+		return "tls_error"
+	case errors.As(err, &dnsErr):
+		return "dns_error"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	default:
+		return "connection_error"
+	}
 }

@@ -19,6 +19,7 @@ Copy [.env.example](.env.example) to .env for local use. Fill in the required se
 | STORAGE_KEY | Stable base64 encoding of 32 random bytes for encrypted subscription endpoints |
 | APPLE_WEBHOOK_SECRET | High-entropy signing secret of at least 16 characters matching Apple |
 | MCP_EVENTS_ALLOWED_CIDRS | Optional comma-separated canonical subnets within 198.18.0.0/15 for a trusted transparent DNS proxy only |
+| MCP_EVENTS_CALLBACK_ORIGINS | Optional comma-separated exact HTTPS callback origins, for example `https://receiver.example,https://agent.example:54443`; when unset, the default HTTPS port remains required. |
 
 Run `go run .` or build with `docker build -t connect-mcp .`. Terminate HTTPS in front of the listener. GET /livez checks process liveness. GET /readyz and /healthz ping PostgreSQL with a one-second timeout. Startup checks all active subscription credentials against STORAGE_KEY. Keep this key stable across restarts. Route POST /mcp through a trusted gateway with bearer authentication. For OAuth, use an external sidecar that validates authorization and injects the appropriate server token. Restrict direct access to the backend. Route POST /apple separately for signed notifications. Disable body and credential logging.
 
